@@ -14,3 +14,16 @@ generated settings.
 `backend/scripts/seed_demo.py` automatically uses `backend/venv` when invoked
 with another Python interpreter. If the project venv is missing, run
 `Start-ExamZHub.ps1 -SetupOnly` first.
+
+## Temporary free Render demo
+
+The root `render.yaml` can be used to create a demo from this GitHub repository
+in Render. Select **New > Blueprint**, connect this repository, and provide
+`ADMIN_EMAIL` and `ADMIN_PASSWORD` when prompted. Render generates the Flask
+and JWT secrets and provisions the web service, PostgreSQL, and Redis-compatible
+Key Value service.
+
+This free configuration is for evaluation only: the web service can sleep,
+the database expires after 30 days, and Redis data can be lost on restart.
+It does not provision Celery workers, so queued notifications and scheduled
+tasks are not processed. Do not use it for production or important data.
