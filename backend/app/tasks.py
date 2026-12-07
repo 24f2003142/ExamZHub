@@ -80,6 +80,97 @@ def send_daily_reminders():
 	return dict(sent=sent, failed=failed)
 
 
+@celery.task(name="examzhub.slot_ending_notifications")
+def notify_unbooked_slots_ending():
+	now = datetime.now()
+	window_start = now + timedelta(minutes=29)
+	window_end = now + timedelta(minutes=30)
+	sent = 0
+	for slot in Slot.query.filter_by(date=now.date(), status="Available").all():
+		if slot.available_seats <= 0:
+			continue
+		end_at = datetime.combine(slot.date, slot.end_time)
+		if not window_start <= end_at <= window_end:
+			continue
+		exam = slot.exam
+		students = User.query.filter_by(role="student", is_active=True).all()
+		for student in students:
+			profile = student.student_profile
+			if not profile or (
+				profile.department_id != exam.department_id
+				or profile.year != exam.year
+				or profile.semester != exam.semester
+			):
+				continue
+			if Booking.query.filter_by(
+				student_id=student.id, slot_id=slot.id
+			).filter(Booking.status.in_(["Booked", "Completed"])).first():
+				continue
+			already_notified = Notification.query.filter(
+				Notification.user_id == student.id,
+				Notification.kind == "slot-ending",
+				Notification.created_at >= now - timedelta(hours=1),
+				Notification.message.like(f"Slot ending soon for {exam.name}%"),
+			).first()
+			if already_notified:
+				continue
+			db.session.add(
+				Notification(
+					user_id=student.id,
+					kind="slot-ending",
+					link=f"#/student/exams/{exam.id}",
+					message=(
+						f"Slot ending soon for {exam.name}: {slot.start_time.strftime('%H:%M')}-"
+						f"{slot.end_time.strftime('%H:%M')} with {slot.examiner.name}. "
+						f"{slot.available_seats} seat(s) remain."
+					),
+				)
+			)
+			sent += 1
+	db.session.commit()
+	return dict(sent=sent)
+
+
+@celery.task(name="examzhub.auto_close_and_publish")
+def auto_close_and_publish():
+	now = datetime.now()
+	closed = 0
+	published = 0
+	for exam in Exam.query.filter(
+		Exam.status == "Booking Open",
+		Exam.booking_end.isnot(None),
+		Exam.booking_end <= now,
+	).all():
+		exam.status = "Closed"
+		closed += 1
+
+	for exam in Exam.query.filter(
+		Exam.status.in_(["Closed", "Completed"]),
+		Exam.results_published.is_(False),
+	).all():
+		bookings = Booking.query.filter(
+			Booking.exam_id == exam.id,
+			Booking.status != "Cancelled",
+		).all()
+		if not bookings or any(
+			booking.status != "Completed"
+			or not booking.evaluation
+			or booking.evaluation.status != "Submitted"
+			for booking in bookings
+		):
+			continue
+		exam.status = "Completed"
+		exam.results_published = True
+		published += 1
+		try:
+			notify_results_published.delay(exam.id)
+		except Exception:
+			log.exception("Could not queue result notifications for exam %s", exam.id)
+
+	db.session.commit()
+	return dict(closed=closed, published=published)
+
+
 REPORT_HTML = """
 <div style="font-family:Arial,sans-serif;max-width:620px">
 <h2 style="color:#0d6efd">ExamZHub monthly examination report: {{ label }}</h2>
@@ -101,11 +192,17 @@ REPORT_HTML = """
 
 @celery.task(name="examzhub.monthly_report")
 def send_monthly_report(year=None, month=None):
-	if not year or not month:
-		previous_month = date.today().replace(day=1) - timedelta(days=1)
+	today = date.today()
+	if year is None or month is None:
+		previous_month = today.replace(day=1) - timedelta(days=1)
 		year, month = previous_month.year, previous_month.month
 	start = date(year, month, 1)
-	end = date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
+	next_month = date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
+	end = (
+		min(next_month, today + timedelta(days=1))
+		if (year, month) == (today.year, today.month)
+		else next_month
+	)
 	in_month = (Slot.date >= start) & (Slot.date < end)
 
 	conducted = (
@@ -134,7 +231,7 @@ def send_monthly_report(year=None, month=None):
 		db.session.query(func.count(Booking.id))
 		.select_from(Booking)
 		.join(Slot, Slot.id == Booking.slot_id)
-		.filter(Booking.status == "Booked", Slot.date < end)
+		.filter(Booking.status == "Booked", in_month)
 		.scalar()
 	)
 	top = (

@@ -137,6 +137,13 @@ class Exam(db.Model):
 	)
 
 
+allocation_rubrics = db.Table(
+	"allocation_rubrics",
+	db.Column("allocation_id", db.Integer, db.ForeignKey("examiner_allocations.id"), primary_key=True),
+	db.Column("rubric_id", db.Integer, db.ForeignKey("rubrics.id"), primary_key=True),
+)
+
+
 class ExaminerAllocation(db.Model):
 	__tablename__ = "examiner_allocations"
 	__table_args__ = (db.UniqueConstraint("exam_id", "examiner_id"),)
@@ -147,6 +154,7 @@ class ExaminerAllocation(db.Model):
 	max_marks = db.Column(db.Float, nullable=False)
 
 	examiner = db.relationship("User")
+	rubrics = db.relationship("Rubric", secondary=allocation_rubrics)
 
 
 class Rubric(db.Model):

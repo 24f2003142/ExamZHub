@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from flask import Blueprint, jsonify, request
 from flask_jwt_extended import verify_jwt_in_request
@@ -14,6 +14,7 @@ from ..models import (
     Exam,
     ExaminerAllocation,
     ExaminerProfile,
+    Notification,
     Rubric,
     Slot,
     User,
@@ -119,7 +120,7 @@ def exam_dict(exam, detail=False):
     if detail:
         data["rubrics"] = [rubric_dict(rubric) for rubric in exam.rubrics]
         allocations = {
-            allocation.examiner_id: allocation.max_marks
+            allocation.examiner_id: allocation
             for allocation in exam.allocations
         }
         data["examiners"] = [
@@ -127,7 +128,11 @@ def exam_dict(exam, detail=False):
                 id=user.id,
                 name=user.name,
                 email=user.email,
-                marks_allocated=allocations.get(user.id),
+                marks_allocated=allocations[user.id].max_marks if user.id in allocations else None,
+                rubric_ids=(
+                    [rubric.id for rubric in allocations[user.id].rubrics]
+                    or [rubric.id for rubric in exam.rubrics]
+                ) if user.id in allocations else [],
             )
             for user in exam.examiners
         ]
@@ -465,6 +470,8 @@ def exam_action(eid, action):
         return err(
             f"Cannot {readable_action} while status is '{exam.status}'", 409
         )
+    if exam.results_published and action in ("open-slots", "open-booking"):
+        return err("Published results cannot reopen slot creation or booking", 409)
 
     if action == "open-slots":
         if not exam.examiners:
@@ -480,6 +487,72 @@ def exam_action(eid, action):
         return err("No slots created yet")
 
     exam.status = new_status
+    if action == "open-slots":
+        message = (
+            f"Slot creation is open for {exam.name}. "
+            f"Window: {iso(exam.slot_creation_start) or 'now'} to "
+            f"{iso(exam.slot_creation_end) or 'until closed'}"
+        )
+        link = "#/examiner/slots"
+    elif action == "open-booking":
+        message = (
+            f"Booking is open for {exam.name}. "
+            f"Student booking window: {iso(exam.booking_start) or 'now'} to "
+            f"{iso(exam.booking_end) or 'until closed'}"
+        )
+        link = "#/examiner/bookings"
+    else:
+        message = None
+        link = None
+    if message:
+        for examiner in exam.examiners:
+            db.session.add(
+                Notification(
+                    user_id=examiner.id,
+                    kind="exam-schedule",
+                    link=link,
+                    message=message,
+                )
+            )
+    if action == "open-booking":
+        available_slots = [
+            slot
+            for slot in exam.slots
+            if slot.status == "Available" and slot.available_seats > 0
+        ]
+        students = User.query.filter_by(role="student", is_active=True).all()
+        for student in students:
+            profile = student.student_profile
+            if not profile or (
+                profile.department_id != exam.department_id
+                or profile.year != exam.year
+                or profile.semester != exam.semester
+            ):
+                continue
+            if not available_slots:
+                db.session.add(
+                    Notification(
+                        user_id=student.id,
+                        kind="exam-booking",
+                        link=f"#/student/exams/{exam.id}",
+                        message=f"Booking is open for {exam.name}, but slots are currently full.",
+                    )
+                )
+                continue
+            for slot in available_slots:
+                details = (
+                    f"{slot.date.isoformat()} {slot.start_time.strftime('%H:%M')}-"
+                    f"{slot.end_time.strftime('%H:%M')} with {slot.examiner.name} "
+                    f"({slot.available_seats} seat(s))"
+                )
+                db.session.add(
+                    Notification(
+                        user_id=student.id,
+                        kind="exam-booking",
+                        link=f"#/student/exams/{exam.id}",
+                        message=f"Booking open for {exam.name}: {details}",
+                    )
+                )
     db.session.commit()
     return jsonify(exam=exam_dict(exam))
 
@@ -502,6 +575,8 @@ def assign_examiners(eid):
     data = request.get_json(silent=True) or {}
     allocation_rows = data.get("allocations") or []
     allocation_map = {}
+    rubric_map = {}
+    rubric_by_id = {rubric.id: rubric for rubric in exam.rubrics}
     for row in allocation_rows:
         if row.get("max_marks") in (None, ""):
             continue
@@ -513,23 +588,42 @@ def assign_examiners(eid):
         if examiner_id not in {examiner.id for examiner in examiners} or max_marks <= 0:
             return err("Examiner allocations must belong to the selected examiners")
         allocation_map[examiner_id] = max_marks
+        rubric_ids = row.get("rubric_ids") or list(rubric_by_id)
+        try:
+            rubric_ids = [int(rubric_id) for rubric_id in rubric_ids]
+        except (TypeError, ValueError):
+            return err("Rubric selections must be valid rubric ids")
+        if not rubric_ids or any(rubric_id not in rubric_by_id for rubric_id in rubric_ids):
+            return err("Each examiner must have at least one rubric from this exam")
+        rubric_map[examiner_id] = list(dict.fromkeys(rubric_ids))
     if not allocation_map:
         allocation_map = {
             examiner.id: round(exam.max_marks / len(examiners), 2)
             for examiner in examiners
         }
+        rubric_map = {examiner.id: list(rubric_by_id) for examiner in examiners}
+    if len(allocation_map) != len(examiners):
+        allocation_map = {
+            examiner.id: round(exam.max_marks / len(examiners), 2)
+            for examiner in examiners
+        }
+        rubric_map = {examiner.id: list(rubric_by_id) for examiner in examiners}
     if round(sum(allocation_map.values()), 2) != exam.max_marks:
         return err(f"Examiner allocations must add up to {exam.max_marks}")
     exam.examiners = examiners
-    ExaminerAllocation.query.filter_by(exam_id=eid).delete()
+    old_allocations = ExaminerAllocation.query.filter_by(exam_id=eid).all()
+    for old_allocation in old_allocations:
+        old_allocation.rubrics = []
+        db.session.delete(old_allocation)
+    db.session.flush()
     for examiner in examiners:
-        db.session.add(
-            ExaminerAllocation(
+        allocation = ExaminerAllocation(
                 exam_id=eid,
                 examiner_id=examiner.id,
                 max_marks=allocation_map[examiner.id],
-            )
         )
+        allocation.rubrics = [rubric_by_id[rubric_id] for rubric_id in rubric_map[examiner.id]]
+        db.session.add(allocation)
     db.session.commit()
     return jsonify(exam=exam_dict(exam, detail=True))
 
@@ -996,6 +1090,9 @@ def publish_results(eid):
     if not Booking.query.filter_by(exam_id=eid, status="Completed").first():
         return err("No evaluated bookings to publish", 409)
     exam.results_published = True
+    exam.status = "Completed"
+    for slot in exam.slots:
+        slot.status = "Completed"
     db.session.commit()
     try:
         from ..tasks import notify_results_published
@@ -1014,6 +1111,11 @@ def unpublish_results(eid):
     if not exam.results_published:
         return err("Results are not published", 409)
     exam.results_published = False
+    if exam.status == "Completed":
+        exam.status = "Closed"
+        for slot in exam.slots:
+            if slot.status == "Completed":
+                slot.status = "Available" if slot.available_seats > 0 else "Full"
     db.session.commit()
     return jsonify(exam=exam_dict(exam), message="Results unpublished")
 
@@ -1024,10 +1126,14 @@ def run_monthly_report():
 
     data = request.get_json(silent=True) or {}
     try:
-        year = int(data["year"]) if data.get("year") else None
-        month = int(data["month"]) if data.get("month") else None
-        if month is not None and not 1 <= month <= 12:
+        if ("year" in data) != ("month" in data):
             raise ValueError
+        if "year" in data:
+            year, month = int(data["year"]), int(data["month"])
+            date(year, month, 1)
+        else:
+            today = date.today()
+            year, month = today.year, today.month
     except (ValueError, TypeError):
         return err("year and month must be valid numbers")
     send_monthly_report.delay(year, month)

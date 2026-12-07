@@ -1,10 +1,10 @@
 from datetime import date, datetime, time
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 from flask_jwt_extended import verify_jwt_in_request
 
 from ..extensions import db
-from ..models import Booking, Evaluation, EvaluationScore, Exam, ExaminerAllocation, Slot
+from ..models import Booking, Evaluation, EvaluationScore, Exam, ExaminerAllocation, Notification, Slot
 from ..utils import current_user
 
 bp = Blueprint("examiner", __name__, url_prefix="/api/examiner")
@@ -28,6 +28,13 @@ def err(msg, code=400):
 
 def hm(value):
     return value.strftime("%H:%M")
+
+
+def in_window(start, end):
+    if not current_app.config.get("ENFORCE_DATE_WINDOWS"):
+        return True
+    now = datetime.now()
+    return (not start or now >= start) and (not end or now <= end)
 
 
 def slot_dict(slot):
@@ -85,6 +92,13 @@ def evaluation_limit(exam, examiner_id):
     return allocation.max_marks if allocation else exam.max_marks
 
 
+def evaluation_rubrics(exam, examiner_id):
+    allocation = ExaminerAllocation.query.filter_by(
+        exam_id=exam.id, examiner_id=examiner_id
+    ).first()
+    return allocation.rubrics if allocation and allocation.rubrics else exam.rubrics
+
+
 def read_slot(data, base=None):
     try:
         day = date.fromisoformat(
@@ -108,6 +122,8 @@ def read_slot(data, base=None):
         raise ValueError("Slot date cannot be in the past")
     if end_time <= start_time:
         raise ValueError("End time must be after start time")
+    if datetime.combine(day, start_time) <= datetime.now():
+        raise ValueError("Slot start time must be in the future")
     return day, start_time, end_time, capacity
 
 
@@ -135,6 +151,35 @@ def dashboard():
     )
 
 
+@bp.get("/notifications")
+def notifications():
+    user = current_user()
+    rows = Notification.query.filter_by(user_id=user.id).order_by(Notification.id.desc()).all()
+    return jsonify(
+        notifications=[
+            dict(
+                id=row.id,
+                kind=row.kind,
+                message=row.message,
+                link=row.link,
+                is_read=row.is_read,
+                created_at=row.created_at.isoformat() if row.created_at else None,
+            )
+            for row in rows
+        ],
+        unread=Notification.query.filter_by(user_id=user.id, is_read=False).count(),
+    )
+
+
+@bp.post("/notifications/read")
+def mark_notifications_read():
+    Notification.query.filter_by(user_id=current_user().id, is_read=False).update(
+        {"is_read": True}, synchronize_session=False
+    )
+    db.session.commit()
+    return jsonify(message="Notifications marked as read")
+
+
 @bp.get("/exams")
 def my_exams():
     user = current_user()
@@ -148,6 +193,10 @@ def my_exams():
                 duration=exam.duration,
                 max_marks=exam.max_marks,
                 status=exam.status,
+                slot_creation_start=exam.slot_creation_start.isoformat() if exam.slot_creation_start else None,
+                slot_creation_end=exam.slot_creation_end.isoformat() if exam.slot_creation_end else None,
+                booking_start=exam.booking_start.isoformat() if exam.booking_start else None,
+                booking_end=exam.booking_end.isoformat() if exam.booking_end else None,
                 slots=Slot.query.filter_by(
                     exam_id=exam.id, examiner_id=user.id
                 ).count(),
@@ -179,6 +228,8 @@ def create_slot():
         return err("Exam not found or not assigned to you", 404)
     if exam.status != "Slot Creation":
         return err("Slot creation is not open for this exam", 409)
+    if not in_window(exam.slot_creation_start, exam.slot_creation_end):
+        return err("The slot creation window is closed", 409)
     try:
         day, start_time, end_time, capacity = read_slot(data)
     except ValueError as error:
@@ -209,6 +260,8 @@ def own_editable_slot(slot_id):
         return None, err("Slot not found", 404)
     if slot.exam.status != "Slot Creation":
         return None, err("Slots can only be changed before student booking begins", 409)
+    if not in_window(slot.exam.slot_creation_start, slot.exam.slot_creation_end):
+        return None, err("The slot creation window is closed", 409)
     if Booking.query.filter_by(slot_id=slot_id).first():
         return None, err("Slot already has bookings", 409)
     return slot, None
@@ -276,6 +329,7 @@ def get_evaluation(bid):
         if evaluation
         else {}
     )
+    rubrics = evaluation_rubrics(booking.exam, booking.slot.examiner_id)
     return jsonify(
         booking=booking_dict(booking),
         rubrics=[
@@ -287,7 +341,7 @@ def get_evaluation(bid):
                 description=rubric.description,
                 marks=given_scores.get(rubric.id),
             )
-            for rubric in booking.exam.rubrics
+            for rubric in rubrics
         ],
         remarks=evaluation.remarks if evaluation else None,
         total_marks=evaluation.total_marks if evaluation else None,
@@ -313,7 +367,10 @@ def evaluate(bid):
     scores = data.get("scores")
     if not isinstance(scores, list):
         return err("scores must be a list of {rubric_id, marks}")
-    rubrics = {rubric.id: rubric for rubric in exam.rubrics}
+    rubrics = {
+        rubric.id: rubric
+        for rubric in evaluation_rubrics(exam, booking.slot.examiner_id)
+    }
     given_scores = {}
     for score in scores:
         try:

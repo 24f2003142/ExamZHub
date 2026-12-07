@@ -11,6 +11,7 @@ const ROUTES = [
 	['/examiner', 'page-examiner-dashboard', 'examiner'],
 	['/examiner/slots', 'page-examiner-slots', 'examiner'],
 	['/examiner/bookings', 'page-examiner-bookings', 'examiner'],
+	['/examiner/notifications', 'page-examiner-notifications', 'examiner'],
 	['/examiner/evaluate/:id', 'page-examiner-evaluate', 'examiner'],
 	['/student', 'page-student-dashboard', 'student'],
 	['/student/exams', 'page-student-exams', 'student'],

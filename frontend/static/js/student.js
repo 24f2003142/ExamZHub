@@ -1,6 +1,19 @@
 EZ.page('page-student-dashboard', {
   data: () => ({ dashboard: null, exporting: false }),
   async mounted() { const data = await EZ.run(() => EZ.api('GET', '/student/dashboard')); if (data) this.dashboard = data; },
+  computed: {
+    groupedResults() {
+      if (!this.dashboard) return [];
+      const groups = {};
+      this.dashboard.published_results.forEach(booking => {
+        const key = booking.exam_id;
+        if (!groups[key]) groups[key] = { exam: booking.exam, total: 0, max_marks: booking.result.paper_max_marks, details: [] };
+        groups[key].total += Number(booking.result.total_marks) || 0;
+        groups[key].details.push({ examiner: booking.result.examiner, marks: booking.result.total_marks, max_marks: booking.result.max_marks, remarks: booking.result.remarks });
+      });
+      return Object.values(groups);
+    },
+  },
   methods: {
     async exportCsv() {
       this.exporting = true;
@@ -25,7 +38,7 @@ EZ.page('page-student-dashboard', {
   <div v-if="dashboard"><div class="d-flex justify-content-between align-items-center mb-3"><h3 class="mb-0">Hey, {{ $ez.state.user.name }}</h3><button class="btn btn-outline-primary btn-sm" :disabled="exporting" @click="exportCsv">{{ exporting ? 'Getting your CSV ready...' : 'Download my history' }}</button></div>
     <div class="row g-3 mb-4"><div class="col-6 col-md-4" v-for="item in [['Available exams','available_exams'],['Available slots','available_slots'],['My booked slots','booked_slots']]" :key="item[1]"><div class="card card-stat text-center shadow-sm"><div class="card-body"><div class="display-6">{{ dashboard[item[1]] }}</div><div class="text-muted small">{{ item[0] }}</div></div></div></div></div>
     <h5>Coming up</h5><div class="table-responsive mb-4"><table class="table bg-white"><thead><tr><th>Exam</th><th>Date</th><th>Time</th><th>Examiner</th><th>Link</th></tr></thead><tbody><tr v-for="booking in dashboard.upcoming" :key="booking.id"><td>{{ booking.exam }}</td><td>{{ booking.date }}</td><td>{{ booking.start_time }}-{{ booking.end_time }}</td><td>{{ booking.examiner }}</td><td><a v-if="booking.meeting_link" :href="booking.meeting_link" target="_blank" rel="noopener">Join</a></td></tr><tr v-if="!dashboard.upcoming.length"><td colspan="5" class="text-center text-muted">Nothing lined up yet. <a href="#/student/exams">Browse exams</a></td></tr></tbody></table></div>
-    <h5>Results so far</h5><div class="row g-3"><div class="col-md-4" v-for="booking in dashboard.published_results" :key="booking.id"><div class="card shadow-sm"><div class="card-body"><div class="fw-bold">{{ booking.exam }}</div><div class="display-6">{{ booking.result.total_marks }}<small class="fs-6 text-muted"> / {{ booking.result.max_marks }}</small></div><div class="small text-muted">{{ booking.result.remarks }}</div></div></div></div><div v-if="!dashboard.published_results.length" class="col-12 text-muted">No results to show yet.</div></div>
+    <h5>Results so far</h5><div class="row g-3"><div class="col-md-6" v-for="result in groupedResults" :key="result.exam"><div class="card shadow-sm"><div class="card-body"><div class="fw-bold">{{ result.exam }}</div><div class="display-6">{{ result.total }}<small class="fs-6 text-muted"> / {{ result.max_marks }}</small></div><div class="border-top mt-2 pt-2"><div class="small" v-for="detail in result.details" :key="detail.examiner"><b>{{ detail.examiner }}</b>: {{ detail.marks }} / {{ detail.max_marks }}<span v-if="detail.remarks" class="text-muted"> - {{ detail.remarks }}</span></div></div></div></div></div><div v-if="!groupedResults.length" class="col-12 text-muted">No results to show yet.</div></div>
   </div>`,
 });
 
@@ -51,15 +64,23 @@ EZ.page('page-student-exam', {
   mounted() { this.load(); },
   methods: {
     async load() { const data = await EZ.run(() => EZ.api('GET', '/student/exams/' + this.params.id)); if (data) this.exam = data.exam; },
+    withinWindow(start, end) {
+      const now = Date.now();
+      return (!start || now >= Date.parse(start)) && (!end || now <= Date.parse(end));
+    },
     async book(slot) {
       if (!confirm(`Book ${slot.date} ${slot.start_time} with ${slot.examiner}?`)) return;
+      if (!this.withinWindow(this.exam.booking_start, this.exam.booking_end)) {
+        EZ.toast('Booking is not open for this exam right now.', 'warning');
+        return;
+      }
       const result = await EZ.run(() => EZ.api('POST', '/student/bookings', { slot_id: slot.id }), 'Slot booked successfully');
       if (result) EZ.go('#/student/bookings'); else this.load();
     },
   },
   template: `
   <div v-if="exam"><a href="#/student/exams" class="small">All exams</a><h3 class="mt-2">{{ exam.name }} <span class="badge fs-6" :class="'bg-' + $badge(exam.status)">{{ exam.status }}</span></h3><p class="text-muted">{{ exam.course_code }} | {{ exam.course }} | {{ exam.exam_type }} | {{ exam.duration }} min | {{ exam.max_marks }} marks</p><div class="row g-3">
-    <div class="col-lg-8"><div class="card shadow-sm"><div class="card-body"><h6>Available slots</h6><div v-if="exam.status !== 'Booking Open'" class="alert alert-warning py-2">Slots are ready, but booking has not been opened by the exam admin yet.</div><div class="table-responsive"><table class="table table-sm align-middle mb-0"><thead><tr><th>Date</th><th>Time</th><th>Examiner</th><th>Seats</th><th></th></tr></thead><tbody><tr v-for="slot in exam.slots" :key="slot.id"><td>{{ slot.date }}</td><td>{{ slot.start_time }}-{{ slot.end_time }}</td><td>{{ slot.examiner }}</td><td>{{ slot.available_seats }} / {{ slot.capacity }}</td><td class="text-end"><button class="btn btn-sm btn-primary" :disabled="exam.status !== 'Booking Open' || slot.already_booked || !slot.available_seats" @click="book(slot)">{{ slot.already_booked ? 'Booked' : 'Book' }}</button></td></tr><tr v-if="!exam.slots.length"><td colspan="5" class="text-center text-muted">No slots available</td></tr></tbody></table></div></div></div></div>
+    <div class="col-lg-8"><div class="card shadow-sm"><div class="card-body"><h6>Examiner slots</h6><div v-if="exam.status !== 'Booking Open'" class="alert alert-warning py-2">Slots are ready, but booking has not been opened by the exam admin yet.</div><div class="table-responsive"><table class="table table-sm align-middle mb-0"><thead><tr><th>Date</th><th>Time</th><th>Examiner</th><th>Seats</th><th></th></tr></thead><tbody><tr v-for="slot in exam.slots" :key="slot.id" :class="{ 'table-secondary': slot.expired }"><td>{{ slot.date }}</td><td>{{ slot.start_time }}-{{ slot.end_time }}</td><td>{{ slot.examiner }}</td><td>{{ slot.available_seats }} / {{ slot.capacity }}</td><td class="text-end"><button class="btn btn-sm" :class="slot.expired ? 'btn-secondary' : 'btn-primary'" :disabled="exam.status !== 'Booking Open' || slot.expired || slot.already_booked || !slot.available_seats" @click="book(slot)">{{ slot.expired ? 'Missed' : slot.already_booked ? 'Booked' : 'Book' }}</button></td></tr><tr v-if="!exam.slots.length"><td colspan="5" class="text-center text-muted">No slots available</td></tr></tbody></table></div></div></div></div>
     <div class="col-lg-4"><div class="card shadow-sm mb-3"><div class="card-body"><h6>Instructions</h6><p class="mb-0 small">{{ exam.instructions || 'No special instructions.' }}</p></div></div><div class="card shadow-sm"><div class="card-body"><h6>Evaluation criteria</h6><ul class="list-unstyled small mb-0"><li v-for="rubric in exam.rubrics" :key="rubric.criterion">{{ rubric.criterion }} <span class="text-muted">({{ rubric.max_marks }})</span></li></ul></div></div></div>
   </div></div>`,
 });

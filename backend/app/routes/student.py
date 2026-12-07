@@ -94,9 +94,16 @@ def result_limit(booking):
     return allocation.max_marks if allocation else booking.exam.max_marks
 
 
+def slot_ended(slot, now=None):
+    current = now or datetime.now()
+    return datetime.combine(slot.date, slot.end_time) <= current
+
+
 def exam_base(exam):
     available_seats = sum(
-        slot.available_seats for slot in exam.slots if slot.status == "Available"
+        slot.available_seats
+        for slot in exam.slots
+        if slot.status == "Available" and not slot_ended(slot)
     )
     return dict(
         id=exam.id,
@@ -142,6 +149,7 @@ def slots_for(exam_id):
             examiner=slot.examiner.name,
             capacity=slot.capacity,
             available_seats=slot.available_seats,
+            expired=slot_ended(slot),
         )
         for slot in slots
     ]
@@ -170,6 +178,7 @@ def result_dict(booking):
     return dict(
         total_marks=evaluation.total_marks,
         max_marks=result_limit(booking),
+        paper_max_marks=booking.exam.max_marks,
         remarks=evaluation.remarks,
         examiner=booking.slot.examiner.name,
         evaluated_on=iso(evaluation.evaluation_date),
@@ -211,15 +220,25 @@ def booking_dict(booking):
 @bp.get("/dashboard")
 def dashboard():
     user = current_user()
+    profile = user.student_profile
     mine = Booking.query.filter_by(student_id=user.id)
     booked = mine.filter(Booking.status == "Booked").all()
     completed = mine.filter(Booking.status == "Completed").all()
     upcoming = [booking for booking in booked if booking.slot.date >= date.today()]
+    eligible_exams = Exam.query.filter(
+        Exam.status == "Booking Open",
+        Exam.department_id == profile.department_id if profile else False,
+        Exam.year == profile.year if profile else False,
+        Exam.semester == profile.semester if profile else False,
+    )
     return jsonify(
-        available_exams=Exam.query.filter_by(status="Booking Open").count(),
+        available_exams=eligible_exams.count(),
         available_slots=Slot.query.join(Exam)
         .filter(
             Exam.status == "Booking Open",
+            Exam.department_id == profile.department_id if profile else False,
+            Exam.year == profile.year if profile else False,
+            Exam.semester == profile.semester if profile else False,
             Slot.status == "Available",
             Slot.date >= date.today(),
         )
@@ -299,7 +318,7 @@ def get_exam(eid):
     data["already_booked"] = eid in booked_exam_ids(user.id)
     data["slots"] = cached(
         "schedule",
-        ["slots", eid, date.today().isoformat()],
+        ["slots", eid, datetime.now().replace(second=0, microsecond=0).isoformat()],
         TTL_LIST,
         lambda: slots_for(eid),
     )
@@ -332,7 +351,7 @@ def book():
         exam.booking_start, exam.booking_end
     ):
         return err("Booking is not open for this exam", 409)
-    if slot.status in ("Cancelled", "Completed") or slot.date < date.today():
+    if slot.status in ("Cancelled", "Completed") or slot_ended(slot):
         return err("This slot is not available", 409)
     if active_examiner_booking(user.id, exam.id, slot.examiner_id):
         return err("You already have a booking with this examiner for this exam", 409)

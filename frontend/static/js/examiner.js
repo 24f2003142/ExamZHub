@@ -15,6 +15,17 @@ EZ.page('page-examiner-dashboard', {
   </div>`,
 });
 
+EZ.page('page-examiner-notifications', {
+  data: () => ({ rows: [] }),
+  mounted() { this.load(); },
+  methods: {
+    async load() { const data = await EZ.run(() => EZ.api('GET', '/examiner/notifications')); if (data) { this.rows = data.notifications; EZ.state.unread = data.unread; } },
+    async markRead() { const result = await EZ.run(() => EZ.api('POST', '/examiner/notifications/read', {})); if (result) { EZ.state.unread = 0; this.load(); } },
+  },
+  template: `
+  <div><div class="d-flex justify-content-between mb-3"><h3>Notifications</h3><button class="btn btn-outline-secondary btn-sm" @click="markRead">Mark everything read</button></div><ul class="list-group"><li class="list-group-item d-flex justify-content-between align-items-center" v-for="notification in rows" :key="notification.id" :class="{ 'fw-bold': !notification.is_read }"><span>{{ notification.message }} <small class="text-muted fw-normal ms-2">{{ $fmt(notification.created_at) }}</small></span><a v-if="notification.link" class="btn btn-sm btn-outline-primary" :href="notification.link">Open</a></li><li v-if="!rows.length" class="list-group-item text-center text-muted">Nothing new here.</li></ul></div>`,
+});
+
 EZ.page('page-examiner-slots', {
   data: () => ({ exams: [], slots: [], form: null }),
   computed: { openExams() { return this.exams.filter(exam => exam.status === 'Slot Creation'); } },
@@ -22,9 +33,10 @@ EZ.page('page-examiner-slots', {
   methods: {
     async load() { const [exams, slots] = await Promise.all([EZ.run(() => EZ.api('GET', '/examiner/exams')), EZ.run(() => EZ.api('GET', '/examiner/slots'))]); if (exams) this.exams = exams.exams; if (slots) this.slots = slots.slots; },
     examStatus(id) { const exam = this.exams.find(item => item.id === id); return exam ? exam.status : ''; },
+    withinWindow(start, end) { const now = Date.now(); return (!start || now >= Date.parse(start)) && (!end || now <= Date.parse(end)); },
     editable(slot) { return slot.booked === 0 && this.examStatus(slot.exam_id) === 'Slot Creation'; },
     add() { this.form = { exam_id: this.openExams.length ? this.openExams[0].id : '', date: '', start_time: '', end_time: '', capacity: 1, meeting_link: '' }; },
-    async save() { const form = this.form; const result = await EZ.run(() => form.id ? EZ.api('PUT', '/examiner/slots/' + form.id, form) : EZ.api('POST', '/examiner/slots', form), 'Slot saved'); if (result) { this.form = null; this.load(); } },
+    async save() { const form = this.form; const exam = this.exams.find(item => item.id === Number(form.exam_id)); if (!exam || !this.withinWindow(exam.slot_creation_start, exam.slot_creation_end)) { EZ.toast('Slot creation is closed for this exam right now.', 'warning'); return; } if (new Date(form.date + 'T' + form.start_time) <= new Date()) { EZ.toast('Slot start time must be in the future.', 'warning'); return; } const result = await EZ.run(() => form.id ? EZ.api('PUT', '/examiner/slots/' + form.id, form) : EZ.api('POST', '/examiner/slots', form), 'Slot saved'); if (result) { this.form = null; this.load(); } },
     async remove(slot) { if (!confirm('Delete this slot?')) return; const result = await EZ.run(() => EZ.api('DELETE', '/examiner/slots/' + slot.id), 'Deleted'); if (result) this.load(); },
   },
   template: `

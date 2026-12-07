@@ -12,7 +12,20 @@ bp = Blueprint("auth", __name__, url_prefix="/api")
 def departments():
 	rows = Department.query.filter_by(is_active=True).order_by(Department.name).all()
 	return jsonify(
-		departments=[dict(id=row.id, code=row.code, name=row.name) for row in rows]
+		departments=[
+			dict(id=row.id, code=row.code, name=row.name, is_active=row.is_active)
+			for row in rows
+		]
+	)
+
+
+@bp.get("/auth/check-roll")
+def check_roll():
+	roll_no = (request.args.get("roll_no") or "").strip()
+	if not roll_no:
+		return jsonify(available=True)
+	return jsonify(
+		available=not StudentProfile.query.filter_by(roll_no=roll_no).first()
 	)
 
 
@@ -56,6 +69,9 @@ def register():
 		return jsonify(error="Year and semester are required"), 400
 	if year < 1 or semester < 1:
 		return jsonify(error="Year and semester must be greater than 0"), 400
+	roll_no = (data.get("roll_no") or "").strip() or None
+	if roll_no and StudentProfile.query.filter_by(roll_no=roll_no).first():
+		return jsonify(error="Roll number is already registered"), 409
 	if User.query.filter_by(email=email).first():
 		return jsonify(error="Email already registered"), 409
 
@@ -66,7 +82,7 @@ def register():
 	db.session.add(
 		StudentProfile(
 			user_id=user.id,
-			roll_no=data.get("roll_no"),
+			roll_no=roll_no,
 			phone=data.get("phone"),
 			department_id=department.id,
 			year=year,
@@ -109,9 +125,15 @@ def update_me():
 			return jsonify(error="Password must be at least 6 characters"), 400
 		user.set_password(data["password"])
 	if user.role == "student" and user.student_profile:
-		user.student_profile.roll_no = data.get(
-			"roll_no", user.student_profile.roll_no
-		)
+		if "roll_no" in data:
+			roll_no = (data.get("roll_no") or "").strip() or None
+			duplicate = StudentProfile.query.filter(
+				StudentProfile.roll_no == roll_no,
+				StudentProfile.user_id != user.id,
+			).first() if roll_no else None
+			if duplicate:
+				return jsonify(error="Roll number is already registered"), 409
+			user.student_profile.roll_no = roll_no
 		user.student_profile.phone = data.get("phone", user.student_profile.phone)
 		if "department_id" in data:
 			department = db.session.get(Department, data.get("department_id") or 0)

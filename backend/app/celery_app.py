@@ -8,6 +8,7 @@ def init_celery(app):
 	celery.conf.update(
 		broker_url=app.config["CELERY_BROKER_URL"],
 		result_backend=app.config["CELERY_RESULT_BACKEND"],
+		broker_connection_retry_on_startup=True,
 		timezone="Asia/Kolkata",
 	)
 	celery.conf.beat_schedule = {
@@ -17,6 +18,14 @@ def init_celery(app):
 				hour=app.config["REMINDER_HOUR"],
 				minute=app.config["REMINDER_MINUTE"],
 			),
+		},
+		"slot-ending-notifications": {
+			"task": "examzhub.slot_ending_notifications",
+			"schedule": 60.0,
+		},
+		"auto-close-and-publish": {
+			"task": "examzhub.auto_close_and_publish",
+			"schedule": 60.0,
 		},
 		"monthly-exam-report": {
 			"task": "examzhub.monthly_report",

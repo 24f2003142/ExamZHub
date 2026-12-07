@@ -8,7 +8,7 @@ load_dotenv()
 
 class Config:
 	SECRET_KEY = os.getenv("SECRET_KEY", "dev")
-	SQLALCHEMY_DATABASE_URI = "sqlite:///examzhub.db"
+	SQLALCHEMY_DATABASE_URI = os.getenv("DATABASE_URL", "sqlite:///examzhub.db")
 	SQLALCHEMY_TRACK_MODIFICATIONS = False
 	JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY", "dev-jwt")
 	JWT_ACCESS_TOKEN_EXPIRES = timedelta(hours=8)
@@ -20,7 +20,7 @@ class Config:
 	CELERY_RESULT_BACKEND = REDIS_URL
 	ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "admin@examzhub.com")
 	ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "Admin@123")
-	ENFORCE_DATE_WINDOWS = os.getenv("ENFORCE_DATE_WINDOWS", "0") == "1"
+	ENFORCE_DATE_WINDOWS = os.getenv("ENFORCE_DATE_WINDOWS", "1") == "1"
 	MAIL_SERVER = os.getenv("MAIL_SERVER", "")
 	MAIL_PORT = int(os.getenv("MAIL_PORT", "587"))
 	MAIL_USE_TLS = os.getenv("MAIL_USE_TLS", "1") == "1"

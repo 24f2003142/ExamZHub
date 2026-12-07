@@ -104,7 +104,7 @@ EZ.C['ez-nav'] = {
     links() {
       return ({
         admin: [['Dashboard', '/admin'], ['Courses', '/admin/courses'], ['Exams', '/admin/exams'], ['People', '/admin/people'], ['Departments', '/admin/departments'], ['Slots & Bookings', '/admin/bookings'], ['Logout', '#logout']],
-        examiner: [['Dashboard', '/examiner'], ['My Slots', '/examiner/slots'], ['Booked Students', '/examiner/bookings'], ['Logout', '#logout']],
+        examiner: [['Dashboard', '/examiner'], ['My Slots', '/examiner/slots'], ['Booked Students', '/examiner/bookings'], ['Notifications', '/examiner/notifications'], ['Logout', '#logout']],
         student: [['Dashboard', '/student'], ['Exams', '/student/exams'], ['My Bookings', '/student/bookings'], ['Notifications', '/student/notifications'], ['Profile', '/student/profile'], ['Logout', '#logout']],
       })[EZ.state.user.role] || [];
     },
@@ -123,8 +123,8 @@ EZ.C['ez-nav'] = {
       EZ.state.mobileSidebarOpen = !EZ.state.mobileSidebarOpen;
     },
     async refreshUnread() {
-      if (EZ.state.user.role !== 'student') return;
-      try { EZ.state.unread = (await EZ.api('GET', '/student/notifications')).unread; } catch (_) { /* navbar remains usable */ }
+      if (!['student', 'examiner'].includes(EZ.state.user.role)) return;
+      try { EZ.state.unread = (await EZ.api('GET', '/' + EZ.state.user.role + '/notifications')).unread; } catch (_) { /* navbar remains usable */ }
     },
     logout() { EZ.logout(); EZ.go('#/login'); },
   },
@@ -141,7 +141,7 @@ EZ.C['ez-nav'] = {
       <nav class="sidebar-links" aria-label="Main navigation">
         <a v-for="link in links" :key="link[1]" class="sidebar-link" :class="{ 'is-active': link[1] !== '#logout' && active(link[1]), 'sidebar-logout-link': link[1] === '#logout' }" :href="link[1] === '#logout' ? undefined : '#' + link[1]" :role="link[1] === '#logout' ? 'button' : undefined" :title="state.sidebarCollapsed ? link[0] : ''" @click.prevent="navigate(link)">
           <span class="sidebar-link-label" v-if="!state.sidebarCollapsed">{{ link[0] }}</span>
-          <span v-if="link[1] === '/student/notifications' && state.unread" class="sidebar-unread" :class="{ 'is-dot': state.sidebarCollapsed }">{{ state.sidebarCollapsed ? '' : state.unread }}</span>
+          <span v-if="['/student/notifications', '/examiner/notifications'].includes(link[1]) && state.unread" class="sidebar-unread" :class="{ 'is-dot': state.sidebarCollapsed }">{{ state.sidebarCollapsed ? '' : state.unread }}</span>
         </a>
       </nav>
     </aside>
